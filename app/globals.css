@@ -1,0 +1,142 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Whoop-inspired dark palette */
+  --bg: #000000;
+  --bg-elev: #111111;
+  --bg-elev-2: #1a1a1a;
+  --bg-hover: #222222;
+  --border: #2a2a2a;
+  --border-muted: #1e1e1e;
+  --border-strong: #3a3a3a;
+  --text: #ffffff;
+  --text-dim: #999999;
+  --text-faint: #666666;
+  --accent: #58a6ff;
+  --accent-soft: rgba(88, 166, 255, 0.12);
+
+  /* Whoop semantic colors */
+  --good: #16b364;
+  --good-soft: rgba(22, 179, 100, 0.12);
+  --warn: #f5a623;
+  --warn-soft: rgba(245, 166, 35, 0.12);
+  --bad: #e5484d;
+  --bad-soft: rgba(229, 72, 77, 0.12);
+
+  /* Sleep stage colors */
+  --sleep-awake: #e5484d;
+  --sleep-light: #58a6ff;
+  --sleep-rem: #a78bfa;
+  --sleep-deep: #16b364;
+
+  /* Additional whoop palette */
+  --strain-blue: #00b4d8;
+  --strain-blue-soft: rgba(0, 180, 216, 0.12);
+}
+
+html, body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  font-feature-settings: "ss01";
+  letter-spacing: -0.011em;
+}
+
+.font-mono, code, .tabular {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 6px; }
+::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+
+.card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+.card-flush {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.tab-btn {
+  position: relative;
+  padding: 10px 20px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-dim);
+  border-bottom: 2px solid transparent;
+  transition: color 120ms;
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn[data-active="true"] {
+  color: var(--text);
+  border-bottom-color: var(--text);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg-elev-2);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.btn-ghost {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 500;
+  transition: all 120ms;
+}
+.btn-ghost:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+.btn-ghost[data-active="true"] {
+  color: var(--text);
+  border-color: var(--text-dim);
+  background: var(--bg-hover);
+}
+
+/* Gauge ring animations */
+@keyframes gauge-fill {
+  from { stroke-dashoffset: var(--circumference); }
+  to { stroke-dashoffset: var(--target-offset); }
+}
+
+/* Whoop-style ring gauge */
+.gauge-ring {
+  transition: stroke-dashoffset 1s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Selection highlight for drag-to-compare */
+.selection-stats {
+  animation: fadeIn 150ms ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}

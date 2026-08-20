@@ -1,0 +1,15 @@
+{
+  "_comment": "Registry of open N=1 questions the daily brief checks against new data each run. The brief only surfaces a question when new evidence lands or an answer is reachable (both groups >= min_n_per_group). All evidence is PRECOMPUTED in daily_briefing.py (see format_standing_questions); the model narrates, it never recomputes. 'analysis' names a precomputed analysis implemented in code; adding a new question with a new analysis type requires implementing it in daily_briefing.py. Set status to 'answered' or 'retired' to stop checking a question.",
+  "questions": [
+    {
+      "id": "run-spacing-hr-response",
+      "created": "2026-08-05",
+      "status": "open",
+      "question": "Does run spacing change HR response? Compare runs after 1-2 day gaps vs 4+ day gaps: time-in-zone distribution, pace-vs-HR decoupling, subjective notes.",
+      "context": "A 5-day gap preceded a rough 2026-08-01 run (hypothesis: plasma-volume rust + heat, not lost fitness).",
+      "analysis": "run_spacing",
+      "since": "2026-06-01",
+      "min_n_per_group": 4
+    }
+  ]
+}

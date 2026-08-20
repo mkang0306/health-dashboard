@@ -1,0 +1,8 @@
+http://health.local {
+	reverse_proxy 127.0.0.1:3001
+}
+
+# Phone access — same WiFi network
+http://:3080 {
+	reverse_proxy 127.0.0.1:3001
+}

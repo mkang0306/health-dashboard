@@ -1,0 +1,15 @@
+node_modules/
+.next/
+.venv/
+.env
+.env.local
+.cache/
+data/
+backups/
+briefings/
+deep_analyses/
+logs/
+*.log
+*.db*
+__pycache__/
+.DS_Store
