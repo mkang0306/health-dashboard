@@ -10,7 +10,7 @@ Built entirely with AI pair-programming (Claude Code) starting May 2026, running
 
 Whoop shows *what* happened. It doesn't explain *why*, and it doesn't tell you what to do about it. This system adds the layers the device can't:
 
-1. **AI daily briefing.** Every morning, a report analyzing yesterday's data against my documented health protocol lands in my inbox, grounded in exercise physiology and sleep architecture rather than generic advice.
+1. **AI daily briefing** (retired in August for a weekly cadence, see below). Every morning, a report analyzing yesterday's data against my documented health protocol lands in my inbox, grounded in exercise physiology and sleep architecture rather than generic advice.
 2. **Lifestyle correlation engine.** Tracks the factors Whoop can't see (alcohol, caffeine timing, screen cutoff, training type, mood) via a 60-second nightly check-in, then computes which ones actually move HRV, recovery, and sleep quality. 78 tracked correlations and counting.
 3. **Weekly deep analysis.** A Sunday pass that mines the full dataset for interaction effects, thresholds, lagged/cumulative effects, and anomalies, with confidence filtering and 28-day novelty tracking so findings never repeat.
 4. **Protocol adherence tracking.** Detects when I deviate from my own protocol and measures what it cost me.
