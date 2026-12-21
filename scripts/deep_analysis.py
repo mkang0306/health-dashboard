@@ -40,7 +40,22 @@ STATE_FILE = ROOT / "data" / "deep_analysis_state.json"
 REPORTS_DIR = ROOT / "deep_analyses"
 GMAIL_USER = os.environ.get("GMAIL_USER", "")
 MODEL = "claude-sonnet-4-6"
-NOVELTY_COOLDOWN_DAYS = 28  # a stable finding won't repeat within this window; anomalies always refresh
+# NOVELTY (rewritten 2026-10-26, Minho: "if you mentioned something before, it doesn't get
+# mentioned again unless there's a drastic change or insight"). A finding, once reported,
+# is suppressed PERMANENTLY. It re-surfaces only if its effect size moved materially since
+# it was last reported (thresholds below) or flipped direction, and then it is framed as an
+# UPDATE. Anomalies are date-keyed historical facts: reported once, never again.
+MATERIAL_CHANGE = {
+    "interaction": 8.0,   # recovery points of interaction strength
+    "threshold": 10.0,    # recovery points of group-mean gap
+    "lagged": 0.20,       # change in (|r_single| - |r_rolling|)
+    "day_of_week": 8.0,   # recovery points of weekday spread (or the floor day changes)
+}
+# A NEW interaction that shares a factor with an already-reported one is just a variation
+# on a told story unless it is clearly stronger than what he already heard about that factor.
+INTERACTION_OVERLAP_MARGIN = 5.0
+# Anomalies are only news if they happened recently (the analysed week plus a week of slack).
+ANOMALY_RECENT_DAYS = 14
 
 # Prior-day behavioral factors (logged for day X-1, influence recovery[X]).
 BEHAVIOR_FACTORS = ["stress", "social", "energy", "hydration", "day_rating",
@@ -69,8 +84,10 @@ def load_data(conn: sqlite3.Connection, start: str = "2026-05-25") -> list[dict]
         if s and s["total_ms"]:
             tot = s["total_ms"]
             row["sleep_h"] = round((tot - (s["awake_ms"] or 0)) / 3600000, 2)
-            row["deep_pct"] = round((s["sws_ms"] or 0) / tot * 100, 1) if s["sws_ms"] else None
-            row["rem_pct"] = round((s["rem_ms"] or 0) / tot * 100, 1) if s["rem_ms"] else None
+            # Absolute minutes, never percent-of-night: a stage share is meaningless
+            # without the denominator and Minho has asked for raw minutes repeatedly.
+            row["deep_min"] = round(s["sws_ms"] / 60000) if s["sws_ms"] else None
+            row["rem_min"] = round(s["rem_ms"] / 60000) if s["rem_ms"] else None
             row["disturbances"] = s["disturbances"]
             row["consistency"] = s["sleep_consistency_pct"]
         strain = conn.execute("SELECT score FROM strain WHERE date=?", (prev,)).fetchone()
@@ -91,7 +108,7 @@ def _median_split(data, key):
 
 def find_interactions(data, outcome="recovery"):
     """2x2: does factor A's effect on the outcome depend on factor B? Rank by non-additivity."""
-    factors = ["sleep_h", "consistency", "strain", "deep_pct"] + BEHAVIOR_FACTORS
+    factors = ["sleep_h", "consistency", "strain", "deep_min"] + BEHAVIOR_FACTORS
     findings = []
     for i, a in enumerate(factors):
         for b in factors[i + 1:]:
@@ -128,7 +145,7 @@ def find_interactions(data, outcome="recovery"):
 
 def find_thresholds(data, outcome="recovery"):
     """For each continuous factor, find the split point that maximizes group-mean difference."""
-    factors = ["sleep_h", "consistency", "strain", "deep_pct", "rem_pct", "disturbances",
+    factors = ["sleep_h", "consistency", "strain", "deep_min", "rem_min", "disturbances",
                "screen_time_iphone", "stress"]
     findings = []
     for f in factors:
@@ -189,7 +206,7 @@ def _journal_for(conn, date: str) -> str:
     return " | ".join(parts) if parts else ""
 
 
-def find_anomalies(data, conn=None, outcome="recovery"):
+def find_anomalies(data, conn=None, outcome="recovery", exclude_dates: set | None = None):
     """Days the known levers fail to explain — biggest residuals from a simple additive model.
 
     Crucially, for each anomaly we ATTACH the journal from that day AND the prior evening,
@@ -213,7 +230,8 @@ def find_anomalies(data, conn=None, outcome="recovery"):
     resid.sort(key=lambda x: abs(x[2]), reverse=True)
 
     out = []
-    for r in resid[:4]:
+    exclude_dates = exclude_dates or set()
+    for r in [x for x in resid if x[0] not in exclude_dates][:4]:
         date = r[0]
         prev = (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
         f = {"type": "anomaly", "date": date, "actual": r[1], "residual": r[2],
@@ -248,14 +266,14 @@ def _pearson(xs, ys):
     return cov / (vx * vy) ** 0.5 if vx and vy else 0.0
 
 
-def run(conn):
+def run(conn, exclude_anomaly_dates: set | None = None):
     data = load_data(conn)
     return {
         "n_days": len(data),
         "interactions": find_interactions(data)[:5],
         "thresholds": find_thresholds(data)[:5],
         "lagged": find_lagged(data),
-        "anomalies": find_anomalies(data, conn),
+        "anomalies": find_anomalies(data, conn, exclude_dates=exclude_anomaly_dates),
         "day_of_week": day_of_week(data),
     }
 
@@ -275,27 +293,80 @@ def _load_env():
 
 
 def _load_state() -> dict:
-    if STATE_FILE.exists():
-        return json.loads(STATE_FILE.read_text())
-    return {"weeks_done": [], "seen": {}}  # seen: {signature: last_reported_date}
+    """seen: {signature: {"date": last reported, "value": effect size then, "summary": one line}}.
+    Legacy entries were bare date strings; they are migrated here (value None until seeded)."""
+    s = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {"weeks_done": [], "seen": {}}
+    seen = {}
+    for sig, v in s.get("seen", {}).items():
+        sig = sig.replace("deep_pct", "deep_min").replace("rem_pct", "rem_min")
+        entry = v if isinstance(v, dict) else {"date": v, "value": None, "summary": None}
+        if sig not in seen or (entry.get("date") or "") > (seen[sig].get("date") or ""):
+            seen[sig] = entry
+    s["seen"] = seen
+    return s
 
 
 def _save_state(s: dict):
     STATE_FILE.write_text(json.dumps(s, indent=2))
 
 
+def _norm(factor: str) -> str:
+    """deep_pct/rem_pct were renamed deep_min/rem_min on 2026-09-07; same finding, one name."""
+    return factor.replace("_pct", "_min") if factor in ("deep_pct", "rem_pct") else factor
+
+
 def _signature(f: dict) -> str:
     t = f["type"]
     if t == "interaction":
-        return f"interaction:{'|'.join(sorted([f['a'], f['b']]))}:{f['outcome']}"
+        return f"interaction:{'|'.join(sorted([_norm(f['a']), _norm(f['b'])]))}:{f['outcome']}"
     if t == "threshold":
-        return f"threshold:{f['factor']}:{f['outcome']}"
+        return f"threshold:{_norm(f['factor'])}:{f['outcome']}"
     if t == "anomaly":
         return f"anomaly:{f['date']}"
     if t == "lagged":
         return f"lagged:{f['factor']}:{f['outcome']}"
     if t == "day_of_week":
         return f"dow:{f['outcome']}"
+    return t
+
+
+def _value(f: dict):
+    """The one number that defines a finding's size, for the material-change test."""
+    t = f["type"]
+    if t == "interaction":
+        return f["interaction_strength"]
+    if t == "threshold":
+        return f["diff"]
+    if t == "lagged":
+        return round(abs(f["r_single_day"]) - abs(f["r_rolling_3day"]), 2)
+    if t == "day_of_week":
+        m = f["means"]
+        return round(max(m.values()) - min(m.values()), 1) if m else 0.0
+    if t == "anomaly":
+        return f["residual"]
+    return None
+
+
+def _floor_day(f: dict) -> str | None:
+    m = f.get("means") or {}
+    return min(m, key=m.get) if m else None
+
+
+def _summary(f: dict) -> str:
+    """One line, numbers included, used both for state and for the do-not-restate list."""
+    t = f["type"]
+    if t == "interaction":
+        return f"{f['a']} x {f['b']} on {f['outcome']}: interaction {f['interaction_strength']} pts, spread {f['spread']}"
+    if t == "threshold":
+        return (f"{f['factor']} cut {f['cut']}: {f['outcome']} {f['below_mean']:.0f} below vs "
+                f"{f['above_mean']:.0f} above (gap {f['diff']}, n={f['n_below']}/{f['n_above']})")
+    if t == "lagged":
+        return (f"{f['factor']}: single-day r={f['r_single_day']} vs 3-day r={f['r_rolling_3day']} "
+                f"({'rolling wins' if f['rolling_wins'] else 'single day wins'})")
+    if t == "day_of_week":
+        return f"weekday means {f['means']} (floor {_floor_day(f)})"
+    if t == "anomaly":
+        return f"{f['date']}: {f['outcome'] if 'outcome' in f else 'recovery'} {f['actual']} vs model, residual {f['residual']:+.0f}"
     return t
 
 
@@ -322,20 +393,64 @@ def confident(out: dict) -> list[dict]:
     return keep
 
 
-def novel(findings: list[dict], seen: dict, today: str) -> list[dict]:
-    """Drop findings surfaced within the cooldown window. Anomalies are date-keyed so always fresh."""
-    out = []
-    cutoff = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=NOVELTY_COOLDOWN_DAYS)).strftime("%Y-%m-%d")
+def novel(findings: list[dict], seen: dict, today: str) -> tuple[list[dict], list[dict]]:
+    """Permanent novelty filter. Returns (surface, suppressed).
+
+    A finding already in `seen` stays suppressed forever UNLESS its effect size moved by more
+    than MATERIAL_CHANGE[type] (or flipped sign / the weekday floor moved), in which case it
+    comes back tagged `update_of` so the writeup frames it as a change, not a discovery.
+    Anomalies never come back. A brand-new interaction that shares a factor with a reported
+    one must beat the strongest thing he already heard about that factor by
+    INTERACTION_OVERLAP_MARGIN, otherwise it is the same story told sideways.
+    """
+    surface, suppressed = [], []
+    # strongest reported interaction per factor (for the overlap rule)
+    prior_by_factor: dict[str, float] = {}
+    for sig, e in seen.items():
+        if sig.startswith("interaction:") and e.get("value") is not None:
+            for fac in sig.split(":")[1].split("|"):
+                prior_by_factor[fac] = max(prior_by_factor.get(fac, 0.0), float(e["value"]))
+
+    recent_cutoff = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=ANOMALY_RECENT_DAYS)).strftime("%Y-%m-%d")
     for f in findings:
-        sig = _signature(f)
-        last = seen.get(sig)
-        if last is None or last < cutoff:
-            out.append(f)
-    return out
+        sig, t, val = _signature(f), f["type"], _value(f)
+        prev = seen.get(sig)
+        if t == "anomaly" and f["date"] < recent_cutoff:
+            # An outlier from months ago that was never big enough to report is not news now.
+            # Without this the detector exhumes the next-biggest historical residual every week.
+            f["_why"] = f"historical outlier ({f['date']}), not from the current period"
+            suppressed.append(f); continue
+        if prev is None:
+            if t == "interaction":
+                shared = [prior_by_factor[x] for x in (_norm(f["a"]), _norm(f["b"])) if x in prior_by_factor]
+                if shared and val < max(shared) + INTERACTION_OVERLAP_MARGIN:
+                    f["_why"] = f"variation on a reported {'/'.join(x for x in (_norm(f['a']), _norm(f['b'])) if x in prior_by_factor)} story (prior {max(shared)}, now {val})"
+                    suppressed.append(f); continue
+            surface.append(f); continue
+        if t == "anomaly":
+            f["_why"] = f"anomaly already reported {prev.get('date')}"
+            suppressed.append(f); continue
+        pv = prev.get("value")
+        if pv is None:
+            f["_why"] = "reported before (unseeded baseline)"; suppressed.append(f); continue
+        changed = abs(val - pv) >= MATERIAL_CHANGE.get(t, 1e9)
+        flipped = (val > 0) != (pv > 0) and t in ("threshold", "lagged")
+        floor_moved = t == "day_of_week" and prev.get("floor") and prev.get("floor") != _floor_day(f)
+        if changed or flipped or floor_moved:
+            f["update_of"] = {"reported": prev.get("date"), "then": pv, "now": val,
+                              "then_summary": prev.get("summary"),
+                              "reason": "direction flipped" if flipped else ("floor day moved" if floor_moved else "effect size moved materially")}
+            surface.append(f)
+        else:
+            f["_why"] = f"already reported {prev.get('date')} (then {pv}, now {val}: no material change)"
+            suppressed.append(f)
+    return surface, suppressed
 
 
-def write_report(findings: list[dict], week_start: str, week_end: str, n_days: int) -> str | None:
-    """LLM turns the raw novel findings into a tight, honest weekly analytical report."""
+def write_report(findings: list[dict], week_start: str, week_end: str, n_days: int,
+                 history: list[str] | None = None) -> str | None:
+    """LLM turns the raw novel findings into a tight, honest weekly analytical report.
+    `history` = one line per finding ever reported, so it never retells one."""
     _load_env()
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
@@ -349,9 +464,14 @@ def write_report(findings: list[dict], week_start: str, week_end: str, n_days: i
     if hp.exists():
         protocol = hp.read_text()[:6000]
 
-    system = f"""You are Minho's data scientist. This is his WEEKLY DEEP ANALYSIS — the counterpart to his daily brief, which he finds repetitive. Your ENTIRE job is to surface NON-OBVIOUS, novel patterns his daily brief and simple correlations cannot. He has explicitly said the value plateaued because everything felt like the same obvious levers restated. Do NOT restate his known levers (stress, alcohol, sleep timing, gray-zone running). Only report what is genuinely new and insightful.
+    system = f"""You are Minho's data scientist. This is his WEEKLY DEEP ANALYSIS, the only scheduled health report he still reads (the daily brief was retired). Your ENTIRE job is to surface NON-OBVIOUS, NEW patterns. He has said, twice now, that the reports repeat: the same sleep-floor threshold, the same screen-time interaction, the same old anomaly re-explained. Do NOT restate his known levers (stress, alcohol, sleep timing, gray-zone running) and do NOT retell anything in the ALREADY REPORTED list below.
 
-You are given pre-computed findings from an engine that mines interactions, thresholds, lagged effects, anomalies, and weekly rhythms across his full {n_days}-day dataset. These are the ONLY findings surfaced this week (novelty-filtered — anything already told to him recently is excluded).
+You are given pre-computed findings from an engine that mines interactions, thresholds, lagged effects, anomalies, and weekly rhythms across his full {n_days}-day dataset. The engine keeps a permanent memory: a finding is only in this week's list if it has NEVER been reported, or if it carries an `update_of` block because its effect size moved materially since it was reported. Treat the two differently:
+- NEW finding: explain it fully (pattern, numbers, mechanism, implication).
+- UPDATE (has `update_of`): one short paragraph on what CHANGED and why that matters. Never re-explain the original pattern; he already has it. Say "was X on MM/DD, now Y".
+- If a NEW finding is only a sideways variation of something in ALREADY REPORTED (same factor, same direction, slightly different pairing), give it ONE sentence or drop it. Repetition is the failure mode here, not brevity.
+
+VOICE: direct friend, conclusion first, numbers inside the sentence not in tables, no filler, no throat-clearing.
 
 RULES:
 - Lead with the single most interesting/actionable finding.
@@ -360,14 +480,19 @@ RULES:
 - Anomalies are leads, not conclusions. Each anomaly includes his JOURNAL from that day and the prior evening (prior_day_journal / same_day_journal) — READ IT. The un-tracked driver of these outliers is almost always emotional or psychological: anticipatory excitement, meaning, a deliberate deload, hitting bottom and resolving it. If the numbers can't explain a recovery outlier but the journal reveals a strong emotional charge or a self-regulation choice, NAME that as the likely driver — this is the single most valuable thing this analysis can surface, because it's the lever no sensor captures. Look for the recurring emotional theme across anomalies over time.
 - If a finding contradicts an assumption (e.g. cumulative debt doesn't predict as well as a single night), that reframe IS the value — highlight it.
 - No filler. No section for its own sake. If there are only 2 real findings, write 2. Under 900 tokens.
+- SLEEP STAGES ARE ALWAYS ABSOLUTE MINUTES OR HOURS (deep_min, rem_min). NEVER express deep, REM, or light sleep as a percentage or share of the night. A stage percentage has no meaning without the denominator and Minho has rejected it repeatedly. If you find yourself writing "% deep" or "REM share", stop and write the minutes.
 - Never use em dashes. Dates as MM/DD.
 
 MINHO'S PROTOCOL (context — do NOT just restate it):
 {protocol}"""
 
+    hist = "\n".join(f"- {h}" for h in (history or [])) or "- (nothing yet)"
     user = f"""Weekly deep analysis for {week_start} to {week_end}.
 
-NOVEL FINDINGS THIS WEEK (raw engine output — interpret, don't just transcribe):
+ALREADY REPORTED TO MINHO (every finding ever surfaced, with the numbers he was given). Do not restate any of these. Use only to recognise a sideways variation or to anchor an UPDATE:
+{hist}
+
+THIS WEEK'S FINDINGS (raw engine output; interpret, don't transcribe; `update_of` = changed since reported):
 {json.dumps(findings, indent=2)}
 
 Write the report. Sections with ## headers, one per genuinely distinct finding, plus a one-line "## Bottom line" at the end naming the single most useful thing he learned this week. If the findings are thin this week, say so honestly rather than padding."""
@@ -377,7 +502,7 @@ Write the report. Sections with ## headers, one per genuinely distinct finding, 
         system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content": user}],
     )
-    return resp.content[0].text
+    return "".join(b.text for b in resp.content if b.type == "text")
 
 
 def _md_to_html(md: str) -> str:
@@ -461,43 +586,61 @@ def main():
     ap.add_argument("--date", help="Anchor date (default today)")
     args = ap.parse_args()
 
+    anchor = args.date or datetime.now().strftime("%Y-%m-%d")
+    state = _load_state()
+    reported_anomaly_dates = {s.split(":", 1)[1] for s in state["seen"] if s.startswith("anomaly:")}
+
     conn = sqlite3.connect(str(DB))
-    out = run(conn)
+    out = run(conn, exclude_anomaly_dates=reported_anomaly_dates)
+    conn.close()
+    surface, suppressed = novel(confident(out), state["seen"], anchor)
 
     if args.dry:
-        for f in confident(out):
-            print(f"[{f.get('type')}] {_signature(f)}")
-            print(f"   {json.dumps({k: v for k, v in f.items() if k != 'type'})}")
-        conn.close()
+        print(f"=== WOULD SURFACE ({len(surface)}) ===")
+        for f in surface:
+            tag = "UPDATE" if f.get("update_of") else "NEW"
+            print(f"[{tag}] {_signature(f)}  value={_value(f)}")
+            print(f"   {_summary(f)}")
+            if f.get("update_of"):
+                print(f"   update_of: {f['update_of']}")
+        print(f"=== SUPPRESSED ({len(suppressed)}) ===")
+        for f in suppressed:
+            print(f"[skip] {_signature(f)}  value={_value(f)}  <- {f.get('_why')}")
         return
 
-    anchor = args.date or datetime.now().strftime("%Y-%m-%d")
     ws, we = _week_bounds(anchor)
-    state = _load_state()
     if we in state["weeks_done"] and not args.force:
         print(f"Deep analysis already done for week ending {we}. Use --force.", file=sys.stderr)
-        conn.close()
         return
 
-    findings = novel(confident(out), state["seen"], anchor)
-    conn.close()
-    if not findings:
-        print("No novel confident findings this week — skipping (nothing new to say beats padding).", file=sys.stderr)
-        state["weeks_done"] = sorted(set(state["weeks_done"] + [we]))[-52:]
-        _save_state(state)
-        return
+    history = [f"{e.get('date')}: {e.get('summary') or sig}" for sig, e in sorted(state["seen"].items(), key=lambda kv: kv[1].get("date") or "")]
 
-    report = write_report(findings, ws, we, out["n_days"])
-    if not report:
-        sys.exit(1)
+    if not surface:
+        # Nothing new cleared the bar. Say so in three lines rather than padding or going silent.
+        held = len([s for s in state["seen"] if not s.startswith("anomaly:")])
+        report = (f"## Nothing new this week\n\n"
+                  f"The engine re-ran on {out['n_days']} days of data. {len(suppressed)} findings qualified "
+                  f"statistically but every one of them is something you have already been told, and none moved "
+                  f"materially since then. The {held} standing findings still hold as reported.\n\n"
+                  f"## Bottom line\nNo new signal; nothing to change.")
+        print("No novel findings: sending the short nothing-new note.", file=sys.stderr)
+    else:
+        report = write_report(surface, ws, we, out["n_days"], history=history)
+        if not report:
+            sys.exit(1)
+
     REPORTS_DIR.mkdir(exist_ok=True)
     (REPORTS_DIR / f"{we}.md").write_text(report)
     if not send_report(report, ws, we):
         sys.exit(1)
 
-    # Record: mark week done + stamp every surfaced signature with today's date (for cooldown)
-    for f in findings:
-        state["seen"][_signature(f)] = anchor
+    # Record permanently: what was said, with the number it was said at, so the material-change
+    # test next week compares against exactly what Minho read.
+    for f in surface:
+        entry = {"date": anchor, "value": _value(f), "summary": _summary(f)}
+        if f["type"] == "day_of_week":
+            entry["floor"] = _floor_day(f)
+        state["seen"][_signature(f)] = entry
     state["weeks_done"] = sorted(set(state["weeks_done"] + [we]))[-52:]
     _save_state(state)
     print(report)

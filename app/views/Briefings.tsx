@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useState } from "react";
-import BriefingCard from "../components/BriefingCard";
 
 interface WeeklyReview {
   week_start: string;
@@ -78,25 +77,10 @@ export default function Briefings() {
 
   return (
     <div className="space-y-6">
-      {/* Daily Briefings */}
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <div className="text-[11px] font-medium uppercase tracking-widest" style={{ color: "var(--text-faint)" }}>Daily Briefing</div>
-          <input
-            type="date"
-            value={date}
-            onChange={e => setDate(e.target.value)}
-            className="btn-ghost font-mono text-sm px-3 py-1.5"
-            style={{ colorScheme: "dark" }}
-          />
-        </div>
-        <BriefingCard date={briefing?.date ?? date} content={briefing?.content ?? null} />
-      </div>
-
-      {/* Weekly Review */}
+      {/* Weekly Review — the primary report since dailies were retired 8/6/26 */}
       {reviews.length > 0 && review && (
         <div className="space-y-4">
-          <div className="flex items-center gap-3" style={{ borderTop: "1px solid var(--border)", paddingTop: 24 }}>
+          <div className="flex items-center gap-3">
             <div className="text-[11px] font-medium uppercase tracking-widest" style={{ color: "var(--text-faint)" }}>Weekly Review</div>
             <select
               value={weekIdx}
@@ -171,6 +155,38 @@ export default function Briefings() {
           </div>
         </div>
       )}
+
+      {/* Daily Briefing Archive — read-only history (dailies retired 8/6/26) */}
+      <div className="space-y-4">
+        <div className="flex items-center gap-3" style={{ borderTop: "1px solid var(--border)", paddingTop: 24 }}>
+          <div className="text-[11px] font-medium uppercase tracking-widest" style={{ color: "var(--text-faint)" }}>Daily Briefing Archive</div>
+          <input
+            type="date"
+            value={date}
+            onChange={e => setDate(e.target.value)}
+            className="btn-ghost font-mono text-sm px-3 py-1.5"
+            style={{ colorScheme: "dark" }}
+          />
+          <span className="text-[10px]" style={{ color: "var(--text-faint)" }}>retired 8/6/26 — browse history</span>
+        </div>
+        {briefing?.content ? (
+          <div className="card p-6">
+            <div className="flex items-center justify-between mb-4">
+              <span className="text-[11px] font-medium uppercase tracking-widest" style={{ color: "var(--text-faint)" }}>Daily Briefing</span>
+              <span className="chip">{briefing.date}</span>
+            </div>
+            <div
+              className="text-sm leading-relaxed"
+              style={{ color: "var(--text-dim)" }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(briefing.content) }}
+            />
+          </div>
+        ) : (
+          <div className="card p-6 text-sm" style={{ color: "var(--text-faint)" }}>
+            No daily briefing exists for this date.
+          </div>
+        )}
+      </div>
     </div>
   );
 }

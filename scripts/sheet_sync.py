@@ -31,11 +31,13 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "health.db"
@@ -106,6 +108,28 @@ def get_sheets_service():
     return build("sheets", "v4", credentials=creds)
 
 
+def _execute_with_retry(request, attempts: int = 3):
+    """Execute a Sheets API request, retrying transient failures (5xx, 429,
+    connection resets). The daily sync runs once and marks the day done, so a
+    single wake-moment blip must not lose the day's sheet write."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return request.execute()
+        except HttpError as e:
+            if attempt == attempts or e.resp.status not in (429, 500, 502, 503, 504):
+                raise
+            wait = 10 * attempt
+            print(f"  Sheets API {e.resp.status}, retrying in {wait}s "
+                  f"(attempt {attempt}/{attempts})...", file=sys.stderr)
+        except (ConnectionError, TimeoutError, OSError) as e:
+            if attempt == attempts:
+                raise
+            wait = 10 * attempt
+            print(f"  Network error ({e}), retrying in {wait}s "
+                  f"(attempt {attempt}/{attempts})...", file=sys.stderr)
+        time.sleep(wait)
+
+
 def find_row_for_date(service, target_date: str) -> int | None:
     """Find the 1-indexed row number for a date in column A."""
     d = datetime.strptime(target_date, "%Y-%m-%d")
@@ -115,10 +139,10 @@ def find_row_for_date(service, target_date: str) -> int | None:
         f"{d.month:02d}/{d.day:02d}/{d.strftime('%y')}",
     }
 
-    result = service.spreadsheets().values().get(
+    result = _execute_with_retry(service.spreadsheets().values().get(
         spreadsheetId=SPREADSHEET_ID,
         range="A:A",
-    ).execute()
+    ))
     values = result.get("values", [])
 
     for i, row in enumerate(values):
@@ -252,10 +276,10 @@ def sync_date(service, conn: sqlite3.Connection, target_date: str) -> bool:
     if not updates:
         return False
 
-    service.spreadsheets().values().batchUpdate(
+    _execute_with_retry(service.spreadsheets().values().batchUpdate(
         spreadsheetId=SPREADSHEET_ID,
         body={"valueInputOption": "USER_ENTERED", "data": updates},
-    ).execute()
+    ))
 
     d = datetime.strptime(target_date, "%Y-%m-%d")
     print(

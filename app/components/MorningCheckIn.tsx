@@ -41,7 +41,7 @@ const DEFAULT: CheckInData = {
   spotify: "",
   spotify_minutes: "",
   day_rating: "",
-  supplements: ["creatine", "fish_oil", "iron", "vitamin_d3"],
+  supplements: ["creatine", "fish_oil", "iron", "vitamin_d3", "magnesium_glycinate"],
   journal_takeaways: "",
   notes: "",
 };
@@ -52,12 +52,14 @@ const GYM_TYPES = ["Rest", "Push", "Pull", "Legs", "Abs", "Cardio"];
 // blunt training adaptations near workouts) and B12 (diet-covered as an omnivore).
 // The former "Vitamin D12" (D3 + B12) is now D3 only — D3 is retained.
 // Vitamin B3 removed 2026-06-29: it was never actually taken — an erroneous default
-// that auto-logged every night. Actual stack: creatine, fish oil, iron, D3.
+// that auto-logged every night. Actual stack: creatine, fish oil, iron, D3,
+// magnesium glycinate (added 2026-08-24: Nature Made 200mg elemental, ~1hr pre-bed).
 const SUPPLEMENTS = [
   { id: "creatine", label: "Creatine (5mg)" },
   { id: "fish_oil", label: "Fish Oil" },
   { id: "iron", label: "Iron" },
   { id: "vitamin_d3", label: "Vitamin D3" },
+  { id: "magnesium_glycinate", label: "Magnesium Glycinate (200mg)" },
 ];
 
 interface MorningCheckInProps {
@@ -476,7 +478,7 @@ export default function MorningCheckIn({ date: initialDate, onSaved }: MorningCh
           <div>
             <label className="text-[10px] uppercase tracking-wider block mb-1.5" style={{ color: "var(--text-faint)" }}>Run Details</label>
             <div className="text-[10px] mb-1.5" style={{ color: "var(--text-faint)" }}>
-              On run days, paste your run summary (distance, pace, time, avg HR, effort). Feeds the briefing's running analysis.
+              On run days, paste your run summary (distance, pace, time, avg HR, effort). Feeds the weekly review's running analysis.
             </div>
             <textarea
               value={data.run_details}

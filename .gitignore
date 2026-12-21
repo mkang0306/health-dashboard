@@ -4,12 +4,9 @@ node_modules/
 .env
 .env.local
 .cache/
-data/
-backups/
-briefings/
-deep_analyses/
-logs/
+data/health.db
 *.log
-*.db*
-__pycache__/
 .DS_Store
+
+# personal training plan
+scripts/marathon_plan.json

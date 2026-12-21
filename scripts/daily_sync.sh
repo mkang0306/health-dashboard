@@ -3,15 +3,13 @@
 # Triggers on computer wake/login via launchd (RunAtLoad + KeepAlive after crash)
 # Only runs once per calendar day — skips if already ran today.
 #
-# Flow:
+# Flow (daily briefing retired 2026-08-06 — weekly-only cadence):
 #   1. Sync Whoop data (recovery, sleep, strain, workouts)
-#   2. Pull Mac screen time from macOS
-#   3. Generate AI briefing (only if nightly check-in was completed)
-#   4. Email the briefing
+#   2. Pull Mac screen time
 #   5. Sync to Google Sheet
-#
-# The briefing analyzes yesterday's data. The nightly check-in gate ensures
-# it only generates if Minho logged his data before bed.
+#   6. Recompute correlations
+#   7. Weekly review + weekly deep analysis (self-healing, once per completed week)
+#   8. Backup database
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,7 +44,8 @@ trap on_exit EXIT
 
 # Only run once per calendar day, and not before 6 AM
 HOUR="$(date '+%H')"
-if [[ "$HOUR" -lt 6 ]]; then
+# 10# forces base-10: "08"/"09" are invalid octal and error out of [[ ... -lt ... ]]
+if [[ $((10#$HOUR)) -lt 6 ]]; then
     echo "$LOG_PREFIX - Too early ($HOUR:xx). Waiting until after 6 AM."
     exit 0
 fi
@@ -84,10 +83,10 @@ echo "Syncing Whoop data..."
 "$VENV" "$ROOT/scripts/whoop_sync.py" --days 2
 
 # Gate: Whoop must have processed LAST NIGHT's sleep (recovery row for today).
-# The 6 AM floor only proves it's morning, not that Minho is awake — if the Mac
-# wakes on its own (Power Nap etc.) while he's still asleep, Whoop has no
-# recovery yet and the briefing would analyze a half-finished night (6/12 bug).
-# Exit WITHOUT the daily lock so the 15-min cycle retries until recovery lands.
+# Kept after the daily brief was retired: it guarantees each day's recovery lands in
+# the DB before the day is marked synced, so weekly review / deep analysis / the sheet
+# never see half-finished nights. Exit WITHOUT the daily lock so the 15-min cycle
+# retries until recovery lands.
 RECOVERY_COUNT=$(sqlite3 "$ROOT/data/health.db" "SELECT COUNT(*) FROM recovery WHERE date='$TODAY';" 2>/dev/null || echo 0)
 if [[ "$RECOVERY_COUNT" -eq 0 ]]; then
     echo "$LOG_PREFIX - Whoop has no recovery for $TODAY yet (Minho likely still asleep). Will retry next cycle."
@@ -107,38 +106,14 @@ warn() {
     WARNINGS="$WARNINGS$1; "
 }
 
-# 2b. Sync Strava activities (last 7 days)
-# Exit 3 = Strava API app is inactive (subscriber-only as of 2026-07-01) — a known
-# external state, logged quietly and NOT alerted. Any other non-zero exit is a real
-# failure and gets the usual warning/alert.
-CURRENT_STEP="Strava sync"
-echo "Syncing Strava activities..."
-STRAVA_EXIT=0
-"$VENV" "$ROOT/scripts/strava_sync.py" --days 7 || STRAVA_EXIT=$?
-if [[ $STRAVA_EXIT -eq 3 ]]; then
-    echo "Strava API inactive (subscriber-only) — skipping quietly, no alert."
-elif [[ $STRAVA_EXIT -ne 0 ]]; then
-    warn "Strava sync failed (exit $STRAVA_EXIT)"
-fi
+# 2b. Strava sync SUNSET 2026-09-05 (API subscriber-only since 7/01; Minho logs runs in the
+#     nightly journal and Whoop carries zone distribution). Archived in archive/strava-sunset-2026-09-05/.
 
-# 3. Generate today's morning briefing (analyzes yesterday's data)
-# Exit code 2 = nightly check-in not done yet, skip silently
-CURRENT_STEP="daily briefing"
-echo "Generating daily briefing..."
-BRIEFING_EXIT=0
-"$VENV" "$ROOT/scripts/daily_briefing.py" || BRIEFING_EXIT=$?
-
-if [[ $BRIEFING_EXIT -eq 2 ]]; then
-    echo "Nightly check-in not completed for yesterday - skipping briefing and email."
-elif [[ $BRIEFING_EXIT -ne 0 ]]; then
-    warn "briefing generation failed (exit $BRIEFING_EXIT)"
-    # Don't exit — still run sheet sync and backup below
-else
-    # 4. Email the briefing (only if briefing succeeded)
-    CURRENT_STEP="briefing email"
-    echo "Sending briefing email..."
-    "$VENV" "$ROOT/scripts/send_email.py" || warn "briefing email failed"
-fi
+# 3+4. Daily briefing RETIRED 2026-08-06 (Minho's decision: weekly-only cadence).
+# No daily generation, no daily email. Weekly review + deep analysis (steps 7/7b) are
+# now the only Claude-generated reports; SecondBrain protocol-findings updates moved
+# into weekly_review.py. One-off briefs on request:
+#   scripts/daily_briefing.py && scripts/send_email.py --force
 
 # 5. Sync yesterday's data to Google Sheet
 CURRENT_STEP="Google Sheet sync"
@@ -149,6 +124,20 @@ echo "Syncing to Google Sheet..."
 CURRENT_STEP="correlations"
 echo "Computing correlations..."
 "$VENV" "$ROOT/scripts/compute_correlations.py" || warn "correlations failed"
+
+# Materialize the vault nodes the weekly scripts read. iCloud evicts files under
+# ~/Documents; an evicted node makes read_text() fail with OSError EDEADLK
+# "Resource deadlock avoided" (2026-09-28: health.md evicted, both weekly steps died).
+# Reading each file forces the download; retry briefly while it lands.
+VAULT_SELF="$HOME/Documents/SecondBrain/wiki/self"
+for f in "$VAULT_SELF/health.md" "$VAULT_SELF/user.md"; do
+    [[ -e "$f" ]] || continue
+    for _ in 1 2 3 4 5; do
+        cat "$f" > /dev/null 2>&1 && break
+        brctl download "$f" > /dev/null 2>&1 || true
+        sleep 3
+    done
+done
 
 # 7. Weekly review (self-healing: generates + emails only if the most recent
 #    completed week (Mon-Sun) has no review yet. Both scripts are idempotent.)

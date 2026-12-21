@@ -127,7 +127,9 @@ def sync_sleep(conn: sqlite3.Connection, token: str, start: str, end: str):
     count = 0
 
     for s in sleeps:
-        score = s.get("score", {})
+        score = s.get("score")
+        if not score or s.get("score_state") != "SCORED":
+            continue
         sleep_start = s.get("start", "")
         sleep_end = s.get("end", "")
         # Date the sleep by its WAKE (end) time, not its start. Whoop dates the
@@ -142,8 +144,8 @@ def sync_sleep(conn: sqlite3.Connection, token: str, start: str, end: str):
         if not date:
             continue
 
-        stage = score.get("stage_summary", {})
-        sleep_needed = score.get("sleep_needed", {})
+        stage = score.get("stage_summary") or {}
+        sleep_needed = score.get("sleep_needed") or {}
 
         conn.execute("""
             INSERT OR REPLACE INTO sleep (id, date, start_time, end_time, total_ms, rem_ms, sws_ms, light_ms, awake_ms,
@@ -188,8 +190,12 @@ def sync_workouts(conn: sqlite3.Connection, token: str, start: str, end: str):
     count = 0
 
     for w in workouts:
-        score = w.get("score", {})
-        zones = score.get("zone_durations", {})
+        # Whoop returns "score": null for PENDING_SCORE / UNSCORABLE workouts;
+        # skip them (a pending one is re-fetched by the next run's 3-day window).
+        score = w.get("score")
+        if not score or w.get("score_state") != "SCORED":
+            continue
+        zones = score.get("zone_durations") or {}
         workout_start = w.get("start", "")
         tz_offset = w.get("timezone_offset")
         date = utc_to_local_date(workout_start, tz_offset)

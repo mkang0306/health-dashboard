@@ -1,6 +1,6 @@
 # Health Dashboard
 
-Personal health analytics: Whoop + Strava data, SQLite storage, Next.js dashboard at `http://health.local` (port 3001), AI daily briefing emailed each morning, Sunday weekly review. launchd jobs: `com.minho.health-dashboard` (server) and `com.minho.daily-sync` (data pipeline, runs once per calendar day on wake/login).
+Personal health analytics: Whoop data (Strava sunset 2026-09-05; runs come from the nightly journal + Whoop), SQLite storage, Next.js dashboard at `http://health.local` (port 3001), AI daily briefing emailed each morning, Sunday weekly review. launchd jobs: `com.minho.health-dashboard` (server) and `com.minho.daily-sync` (data pipeline, runs once per calendar day on wake/login).
 
 The canonical project documentation lives in the second-brain vault at `~/Documents/SecondBrain/wiki/projects/health-dashboard.md` (stack, data model, sheet-date conventions, integration status). Read it at session start; update it when the architecture changes.
 

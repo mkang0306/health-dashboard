@@ -425,7 +425,7 @@ This is a SYNTHESIS, not a data dump. He can see the numbers. Your job:
 DATA INTEGRITY (same standard as the daily brief):
 - USE THE PRECOMPUTED NUMBERS in the DATA verbatim - run count, mileage, gym sessions, the 80/20 scorecard, Whoop Sleep Consistency %. Do NOT recompute, recount, or re-derive them from prose; they were computed correctly for you.
 - SLEEP CONSISTENCY: cite Whoop's native Sleep Consistency % (given in the data), not a reconstructed variance. Rising consistency = circadian stabilization, a primary recovery lever.
-- 80/20: if the scorecard shows too much gray or too little green, say so plainly - his recurring issue is easy runs drifting hot.
+- 80/20: judge by WEIGHTED green and DEEP gray (Z3 at 155+), never by the Z3 total. Shallow gray (149-154) is near-Zone-2 and gets half credit; it is not drift. If deep gray is over 15% or weighted green under ~75%, say so plainly - his recurring issue is easy runs drifting hot.
 - Trust his journal and notes as fact (alcohol, food, how he felt live only there). Never invent an event, a schedule, or a workout that is not in the data. If you lack a basis for a claim, omit it.
 - Temperatures in Fahrenheit only. Dates are the ones given; do not do your own calendar math.
 
@@ -479,7 +479,7 @@ After the focus section, on a new line, output exactly: FOCUS: <one-line version
         system=[{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content": user_prompt}],
     )
-    content = response.content[0].text
+    content = "".join(b.text for b in response.content if b.type == "text")
 
     # Extract the FOCUS line
     next_focus = ""
@@ -502,6 +502,16 @@ After the focus section, on a new line, output exactly: FOCUS: <one-line version
 
     print(f"Weekly review for {monday} to {sunday} generated. {response.usage.input_tokens} in, {response.usage.output_tokens} out.", file=sys.stderr)
     print(content)
+
+    # Persist significant findings to the SecondBrain protocol log (moved here from the
+    # daily brief when dailies were retired 2026-08-06). Keyed by week_start for
+    # idempotency; non-fatal so a SecondBrain hiccup never fails the review.
+    try:
+        from daily_briefing import _maybe_update_second_brain
+        _maybe_update_second_brain(monday, content, client)
+    except Exception as e:
+        print(f"Warning: SecondBrain findings update failed ({e}) — review itself is fine.", file=sys.stderr)
+
     return {"week_start": monday, "week_end": sunday, "content": content, "next_week_focus": next_focus, "metrics": metrics}
 
 

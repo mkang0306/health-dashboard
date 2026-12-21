@@ -99,39 +99,47 @@ def format_80_20_scorecard(conn: sqlite3.Connection, briefing_date: str, weeks: 
     """Rolling 80/20 polarization scorecard for RUNNING, by time-in-zone.
 
     Sums Whoop's minute-in-zone data across runs in the trailing window and buckets it
-    green (easy, Zone 0-2) / gray (Zone 3, the drift zone) / red (hard, Zone 4-5). Time-
-    based, so an interval session counts its easy warmup/recovery/cooldown as green and
-    only the hard reps as red. Only counts runs that already have data (a run Minho hasn't
+    green (easy, Zone 0-2) / shallow gray (Zone 3 at 149-154, near-Zone-2, half credit) /
+    deep gray (Zone 3 at 155-163, the real drift zone) / red (hard, Zone 4-5). Time-based,
+    so an interval session counts its easy warmup/recovery/cooldown as green and only the
+    hard reps as red. The shallow/deep split is estimated per run from max HR (see
+    hr_zones.bucket_minutes). Only counts runs that already have data (a run Minho hasn't
     logged/synced yet is simply absent until it lands).
     """
     start = (datetime.strptime(briefing_date, "%Y-%m-%d") - timedelta(days=weeks * 7)).strftime("%Y-%m-%d")
     runs = conn.execute(
-        "SELECT date, zone_0_ms, zone_1_ms, zone_2_ms, zone_3_ms, zone_4_ms, zone_5_ms "
+        "SELECT date, max_hr, zone_0_ms, zone_1_ms, zone_2_ms, zone_3_ms, zone_4_ms, zone_5_ms "
         "FROM workouts WHERE sport_name='running' AND date>=? AND date<=? ORDER BY date",
         (start, briefing_date),
     ).fetchall()
-    green = gray = red = 0.0
+    tot = {"green": 0.0, "shallow": 0.0, "deep": 0.0, "red": 0.0, "weighted_green": 0.0}
     n = 0
     for r in runs:
         z = [(r[f"zone_{i}_ms"] or 0) / 60000 for i in range(6)]
         if sum(z) <= 0:
             continue
-        green += z[0] + z[1] + z[2]
-        gray += z[3]
-        red += z[4] + z[5]
+        b = hr_zones.bucket_minutes(z, r["max_hr"])
+        for k in tot:
+            tot[k] += b[k]
         n += 1
-    total = green + gray + red
+    total = tot["green"] + tot["shallow"] + tot["deep"] + tot["red"]
     if total <= 0:
         return ""
-    gp, yp, rp = round(green / total * 100), round(gray / total * 100), round(red / total * 100)
+    gp, sp, dp, rp, wg = (hr_zones.pct(tot[k], total) for k in ("green", "shallow", "deep", "red", "weighted_green"))
     lines = [f"=== 80/20 SCORECARD (running, last {weeks} weeks, time-in-zone via Whoop) ==="]
     lines.append(
-        f"  Green (easy, Zone 0-2): {gp}%  |  Gray (Zone 3 drift): {yp}%  |  Red (hard, Zone 4-5): {rp}%"
+        f"  Green (easy, Zone 0-2): {gp}%  |  Shallow gray (Z3 at 149-154, near-Zone-2): {sp}%  |  "
+        f"Deep gray (Z3 at 155-163, real drift): {dp}%  |  Red (hard, Zone 4-5): {rp}%"
         f"   [{n} runs, {round(total)} run-min]"
     )
     lines.append(
-        "  Target: ~80% green, gray as low as possible, ~10-20% red. USE these numbers directly. "
-        "Flag if green < ~75% (easy runs drifting hot) or if red is ~0 over multiple weeks (no real hard work)."
+        f"  WEIGHTED GREEN (green + half of shallow gray): {wg}%   |   Old-style gray total (Z3): {sp + dp}%"
+    )
+    lines.append(
+        f"  Target: ~80% WEIGHTED green, DEEP gray <= {hr_zones.DEEP_GRAY_TARGET_PCT}%, ~10-20% red. USE these "
+        "numbers directly. Judge drift by DEEP gray, not the Z3 total: shallow gray is minutes just over the "
+        "Karvonen line and is near-Zone-2 physiologically (Minho's call, 9/7/26). Flag if weighted green < ~75% "
+        "or deep gray > 15% (easy runs drifting hot), or if red is ~0 over multiple weeks (no real hard work)."
     )
     return "\n".join(lines)
 
@@ -275,7 +283,7 @@ def _run_day_zone_stats(conn: sqlite3.Connection, since: str, until: str) -> lis
         " SUM(COALESCE(zone_0_ms,0)+COALESCE(zone_1_ms,0)+COALESCE(zone_2_ms,0))/60000.0 AS green_min, "
         " SUM(COALESCE(zone_3_ms,0))/60000.0 AS gray_min, "
         " SUM(COALESCE(zone_4_ms,0)+COALESCE(zone_5_ms,0))/60000.0 AS red_min, "
-        " AVG(avg_hr) AS avg_hr "
+        " AVG(avg_hr) AS avg_hr, MAX(max_hr) AS max_hr "
         "FROM workouts WHERE sport_name='running' AND date>=? AND date<=? "
         "GROUP BY date HAVING green_min+gray_min+red_min > 0 ORDER BY date",
         (since, until),
@@ -283,10 +291,15 @@ def _run_day_zone_stats(conn: sqlite3.Connection, since: str, until: str) -> lis
     out = []
     for r in rows:
         total = r["green_min"] + r["gray_min"] + r["red_min"]
+        share = hr_zones.shallow_share(r["max_hr"]) if r["gray_min"] > 0 else 0.0
+        shallow = r["gray_min"] * share
         out.append({
             "date": r["date"], "total_min": round(total),
             "gp": round(r["green_min"] / total * 100),
-            "yp": round(r["gray_min"] / total * 100),
+            "yp": round(r["gray_min"] / total * 100),            # total Z3 (shallow + deep)
+            "sp": round(shallow / total * 100),                   # shallow gray 149-154
+            "dp": round((r["gray_min"] - shallow) / total * 100), # deep gray 155-163
+            "wg": round((r["green_min"] + hr_zones.SHALLOW_CREDIT * shallow) / total * 100),
             "rp": round(r["red_min"] / total * 100),
             "avg_hr": round(r["avg_hr"]) if r["avg_hr"] else None,
         })
@@ -366,8 +379,8 @@ def _run_spacing_evidence(conn: sqlite3.Connection, analysis_date: str, q: dict)
     for label, group in (("After 1-2 day gap", short_g), ("After 4+ day gap", long_g)):
         if group:
             lines.append(
-                f"    {label}: n={len(group)} | avg split GREEN {agg(group, 'gp')}% / GRAY {agg(group, 'yp')}% / "
-                f"RED {agg(group, 'rp')}% | avg HR {agg(group, 'avg_hr')}"
+                f"    {label}: n={len(group)} | avg split GREEN {agg(group, 'gp')}% / shallow gray {agg(group, 'sp')}% / "
+                f"DEEP gray {agg(group, 'dp')}% / RED {agg(group, 'rp')}% | avg HR {agg(group, 'avg_hr')}"
             )
         else:
             lines.append(f"    {label}: n=0")
@@ -375,7 +388,7 @@ def _run_spacing_evidence(conn: sqlite3.Connection, analysis_date: str, q: dict)
         pace = _pace_for_date(conn, d["date"])
         note = _run_notes_snippet(conn, d["date"])
         lines.append(
-            f"      long-gap run {d['date']} (gap {d['gap']}d): GREEN {d['gp']}%/GRAY {d['yp']}%/RED {d['rp']}%, "
+            f"      long-gap run {d['date']} (gap {d['gap']}d): GREEN {d['gp']}%/shallow {d['sp']}%/DEEP {d['dp']}%/RED {d['rp']}%, "
             f"avg HR {d['avg_hr']}{f', pace {pace}' if pace else ''}{f' — notes: \"{note}\"' if note else ''}"
         )
     if yesterday:
@@ -383,7 +396,7 @@ def _run_spacing_evidence(conn: sqlite3.Connection, analysis_date: str, q: dict)
         pace = _pace_for_date(conn, analysis_date)
         lines.append(
             f"  NEW EVIDENCE: yesterday's run ({analysis_date}, gap {yesterday['gap']}d) joins the {grp} group: "
-            f"GREEN {yesterday['gp']}%/GRAY {yesterday['yp']}%/RED {yesterday['rp']}%, avg HR {yesterday['avg_hr']}"
+            f"GREEN {yesterday['gp']}%/shallow {yesterday['sp']}%/DEEP {yesterday['dp']}%/RED {yesterday['rp']}%, avg HR {yesterday['avg_hr']}"
             f"{f', pace {pace}' if pace else ''}."
         )
     if reachable:
@@ -435,17 +448,22 @@ def format_standing_questions(conn: sqlite3.Connection, analysis_date: str) -> s
 # now (missing distances are labeled, load flag stays inactive until data supports it).
 # ---------------------------------------------------------------------------
 
-def _week_zone_split(conn: sqlite3.Connection, start: str, end: str) -> tuple[int, int, int] | None:
-    r = conn.execute(
-        "SELECT SUM(COALESCE(zone_0_ms,0)+COALESCE(zone_1_ms,0)+COALESCE(zone_2_ms,0)) AS g, "
-        "SUM(COALESCE(zone_3_ms,0)) AS y, SUM(COALESCE(zone_4_ms,0)+COALESCE(zone_5_ms,0)) AS r "
+def _week_zone_split(conn: sqlite3.Connection, start: str, end: str) -> tuple[int, int, int, int] | None:
+    """(green%, shallow-gray%, deep-gray%, red%) for a week's runs; per-run shallow/deep split."""
+    rows = conn.execute(
+        "SELECT max_hr, zone_0_ms, zone_1_ms, zone_2_ms, zone_3_ms, zone_4_ms, zone_5_ms "
         "FROM workouts WHERE sport_name='running' AND date>=? AND date<=?",
         (start, end),
-    ).fetchone()
-    total = (r["g"] or 0) + (r["y"] or 0) + (r["r"] or 0)
+    ).fetchall()
+    tot = {"green": 0.0, "shallow": 0.0, "deep": 0.0, "red": 0.0}
+    for r in rows:
+        b = hr_zones.bucket_minutes([(r[f"zone_{i}_ms"] or 0) / 60000 for i in range(6)], r["max_hr"])
+        for k in tot:
+            tot[k] += b[k]
+    total = sum(tot.values())
     if total <= 0:
         return None
-    return (round((r["g"] or 0) / total * 100), round((r["y"] or 0) / total * 100), round((r["r"] or 0) / total * 100))
+    return tuple(hr_zones.pct(tot[k], total) for k in ("green", "shallow", "deep", "red"))
 
 
 def format_marathon_block(conn: sqlite3.Connection, briefing_date: str) -> str:
@@ -507,16 +525,18 @@ def format_marathon_block(conn: sqlite3.Connection, briefing_date: str) -> str:
             "weekly mileage progression begins. Do not invent a load verdict."
         )
 
-    # Gray-zone trend, the named problem: rolling ~29% vs ~15% target.
+    # Gray-zone trend, the named problem. Since 9/7/26 judged on DEEP gray (Z3 at 155+);
+    # shallow gray (149-154) is reported alongside but is near-Zone-2, not the problem.
     trend = []
     for w in weeks[-4:]:
         split = _week_zone_split(conn, w["ws"].strftime("%Y-%m-%d"), w["we"].strftime("%Y-%m-%d"))
         if split:
-            trend.append(f"wk {w['ws'].strftime('%m/%d')}: {split[1]}% gray")
+            trend.append(f"wk {w['ws'].strftime('%m/%d')}: {split[2]}% deep gray (+{split[1]}% shallow)")
     if trend:
-        lines.append(f"  Gray-zone (Z3) share by week — the NAMED PROBLEM (target <=15%): {'; '.join(trend)}.")
+        lines.append(f"  DEEP gray (Z3 at 155+) share by week — the NAMED PROBLEM (target <=15%): {'; '.join(trend)}.")
         lines.append(
-            "  Judge the gray trend against the 15% target and the rolling 80/20 scorecard; gray-zone reduction "
+            "  Judge the drift trend against the 15% DEEP-gray target and the rolling 80/20 scorecard; shallow gray "
+            "is minutes just over the Karvonen line and does not count as drift. Gray-zone reduction "
             "matters more than raw mileage until the block starts."
         )
     return "\n".join(lines)
@@ -1109,27 +1129,20 @@ def format_briefing_data(
             is_run = (w.get("sport_name") or "").lower() == "running"
 
             if is_run and z_total > 0:
-                green = zmins_raw[0] + zmins_raw[1] + zmins_raw[2]
-                gray = zmins_raw[3]
-                red = zmins_raw[4] + zmins_raw[5]
-                gp, yp, rp = (round(green / z_total * 100), round(gray / z_total * 100), round(red / z_total * 100))
+                b = hr_zones.bucket_minutes(zmins_raw, w.get("max_hr"))
+                gp, sp, dp, rp, wg = (hr_zones.pct(b[k], z_total)
+                                      for k in ("green", "shallow", "deep", "red", "weighted_green"))
                 per = ", ".join(f"Z{i} {round(m)}min" for i, m in enumerate(zmins_raw) if m >= 0.5)
                 lines.append(
                     f"      → ACTUAL time-in-zone from Whoop (what you see in the Whoop app — judge the run "
                     f"by THIS, not by average HR): {per}  [{round(z_total)}min total]."
                 )
                 lines.append(
-                    f"        Split: GREEN (easy, Z0-2) {gp}%  |  GRAY (Z3 drift) {yp}%  |  RED (hard, Z4-5) {rp}%."
+                    f"        Split: GREEN (easy, Z0-2) {gp}%  |  SHALLOW gray (Z3 at 149-154, near-Z2) {sp}%  |  "
+                    f"DEEP gray (Z3 at 155+, real drift) {dp}%  |  RED (hard, Z4-5) {rp}%  |  weighted green {wg}%."
+                    f"  (Shallow/deep split estimated from max HR {w.get('max_hr', 'N/A')}; exact when the run never left Z3.)"
                 )
-                if rp >= 20:
-                    verdict = f"a genuine HARD / quality session ({rp}% red, Z4-5). Correct only if a hard day was intended."
-                elif yp >= 20:
-                    verdict = (f"NOT a clean easy run — {yp}% sat in the GRAY Z3 drift zone. A true easy/aerobic run "
-                               f"keeps Z3 under ~15%. This is the gray-drift problem, no matter what the average HR or pace says.")
-                elif gp >= 80:
-                    verdict = f"a genuinely easy/aerobic run — {gp}% green with minimal drift. This is what an easy run should look like."
-                else:
-                    verdict = f"mixed — {gp}% green / {yp}% gray / {rp}% red. Judge against what the day was supposed to be."
+                verdict = hr_zones.run_verdict(b)
                 lines.append(f"        VERDICT (from real zone time): {verdict}")
                 avg_z, avg_p = hr_zones.zone_for(w.get("avg_hr"))
                 lines.append(
@@ -1437,10 +1450,10 @@ def generate_briefing(briefing_date: str, skip_checkin_gate: bool = False,
         running_section = f"""
 ## Running Analysis
 Analyze yesterday's run against his polarized 80/20 protocol.
-CHARACTERIZE THE RUN FROM ITS ACTUAL TIME-IN-ZONE, NEVER FROM AVERAGE HR OR PACE. The YESTERDAY activity block gives you Whoop's real minute-by-minute zone split (the same numbers he sees in the Whoop app) and a precomputed GREEN (Z0-2) / GRAY (Z3) / RED (Z4-5) split plus a VERDICT. That split and verdict ARE the truth of the run — build your analysis on them. Average HR is a single number that hides the distribution: a run averaging ~138 can be a third Zone 3, so it is NEVER sufficient to call a run "Zone 2", "easy", "aerobic", or "polarized-correct." If the GRAY (Z3) share is meaningful (say ~20%+), state plainly that the run drifted into the gray zone and was not a clean easy run — even if the average HR or the pace looks easy. Do not soften or override the zone-split verdict with pace or the talk-test.
-WEEKLY RUN STRUCTURE (locked in 8/5/26 — plan against this, don't invent a different plan): each week (Mon-Sun) has exactly three runs with fixed roles: (1) one LONG ZONE 2 TREADMILL run — clean green, Z3 under ~15%; (2) one NORWEGIAN 4x4 — red-zone quality session, Z4-5 dominance is CORRECT there; (3) one OUTDOOR run — variable by feel/terrain, some gray drift from hills is expected and should be noted without moralizing. When recommending a run, name the specific next run from this template that hasn't been done yet this week. Judge each completed run against ITS role (a 4x4 being 50%+ red is success, not a warning; the treadmill Z2 run drifting gray IS a miss).
-SOURCES: pace / distance / elevation / perceived-effort come from the RUN DETAILS he pasted — Strava's API is subscriber-only and usually unavailable, so his pasted summary is the authoritative pace source. Use pace as supporting context (and to explain WHY he drifted — e.g. hills, pushing pace), never as the intensity verdict. Never say pace is missing if it's in RUN DETAILS. Gray-zone target: Z3 under ~15%; Zone 2 is the bulk of easy running. Comment on splits if he pasted them; tie to weekly mileage and marathon base-building.
-80/20 SCORECARD: if the 80/20 SCORECARD block is present, report the rolling green/gray/red split and whether he is actually polarized. His recurring problem is TOO MUCH GRAY (easy runs drifting hot) and too little genuine green — call that out specifically when the numbers show it, and tie the day's run to whether it helped or hurt the ratio. A structured hard session (intervals) is GOOD red; gray from a sloppy "easy" run is the enemy.
+CHARACTERIZE THE RUN FROM ITS ACTUAL TIME-IN-ZONE, NEVER FROM AVERAGE HR OR PACE. The YESTERDAY activity block gives you Whoop's real minute-by-minute zone split (the same numbers he sees in the Whoop app) and a precomputed GREEN (Z0-2) / SHALLOW gray (Z3 at 149-154) / DEEP gray (Z3 at 155+) / RED (Z4-5) split plus a VERDICT. That split and verdict ARE the truth of the run — build your analysis on them. Average HR is a single number that hides the distribution: a run averaging ~138 can be a third Zone 3, so it is NEVER sufficient to call a run "Zone 2", "easy", "aerobic", or "polarized-correct." If the DEEP gray share is meaningful (say ~20%+), state plainly that the run drifted into the gray zone and was not a clean easy run — even if the average HR or the pace looks easy. SHALLOW gray (149-154 bpm) is minutes just over the Karvonen line and is near-Zone-2 physiologically: report it, never treat it as drift or scold for it (Minho's rule, 9/7/26). Do not soften or override the zone-split verdict with pace or the talk-test.
+WEEKLY RUN STRUCTURE (locked in 8/5/26 — plan against this, don't invent a different plan): each week (Mon-Sun) has exactly three runs with fixed roles: (1) one LONG ZONE 2 TREADMILL run — clean green, DEEP gray under ~15% (shallow gray tolerated); (2) one NORWEGIAN 4x4 — red-zone quality session, Z4-5 dominance is CORRECT there; (3) one OUTDOOR run — variable by feel/terrain, some gray drift from hills is expected and should be noted without moralizing. When recommending a run, name the specific next run from this template that hasn't been done yet this week. Judge each completed run against ITS role (a 4x4 being 50%+ red is success, not a warning; the treadmill Z2 run drifting into DEEP gray IS a miss, shallow gray is not).
+SOURCES: pace / distance / elevation / perceived-effort come from the RUN DETAILS he pasted — Strava's API is subscriber-only and usually unavailable, so his pasted summary is the authoritative pace source. Use pace as supporting context (and to explain WHY he drifted — e.g. hills, pushing pace), never as the intensity verdict. Never say pace is missing if it's in RUN DETAILS. Gray-zone target: DEEP gray (Z3 at 155+) under ~15%; Zone 2 plus shallow gray is the bulk of easy running. Comment on splits if he pasted them; tie to weekly mileage and marathon base-building.
+80/20 SCORECARD: if the 80/20 SCORECARD block is present, report the rolling green/gray/red split and whether he is actually polarized. His recurring problem is TOO MUCH DEEP GRAY (easy runs drifting hot) and too little weighted green — call that out specifically when the numbers show it (judge by DEEP gray and WEIGHTED green, never by the Z3 total), and tie the day's run to whether it helped or hurt the ratio. A structured hard session (intervals) is GOOD red; gray from a sloppy "easy" run is the enemy.
 """
     neck_section = ""
     if neck_summary:
@@ -1653,7 +1666,7 @@ Briefing:
         }],
     )
 
-    result = response.content[0].text.strip()
+    result = "".join(b.text for b in response.content if b.type == "text").strip()
     if result != "NONE" and result.startswith("###"):
         with open(SECOND_BRAIN_HEALTH, "a") as f:
             f.write(f"\n\n{result}\n")

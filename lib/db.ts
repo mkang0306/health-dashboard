@@ -53,6 +53,7 @@ export interface WorkoutRow {
   start_time: string | null;
   end_time: string | null;
   strain: number | null;
+  distance_m: number | null;
   avg_hr: number | null;
   max_hr: number | null;
   zone_1_ms: number | null;

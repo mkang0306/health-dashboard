@@ -306,9 +306,68 @@ def get_weekly_review(week_start: str | None = None) -> dict | None:
     return dict(row) if row else None
 
 
+MARATHON_PLAN = Path(__file__).resolve().parent / "marathon_plan.json"
+
+
+def marathon_plan_block(week_end: str) -> tuple[str, str]:
+    """Remaining marathon plan as (html, plain text), rendered from marathon_plan.json.
+
+    Deterministic, no model involved. The review covers the week ending `week_end`,
+    so the plan shows every week that ends after it: the week now starting, then the
+    rest. Returns ("", "") once the race week has passed or the file is missing.
+    """
+    import json
+    try:
+        plan = json.loads(MARATHON_PLAN.read_text())
+    except (OSError, ValueError):
+        return "", ""
+    weeks = [w for w in plan.get("weeks", []) if w["end"] > week_end]
+    if not weeks:
+        return "", ""
+
+    def span(w):
+        s = datetime.strptime(w["start"], "%Y-%m-%d")
+        e = datetime.strptime(w["end"], "%Y-%m-%d")
+        return f"{s.month}/{s.day} - {e.month}/{e.day}"
+
+    race = datetime.strptime(plan["race_date"], "%Y-%m-%d")
+    days_out = (race - datetime.strptime(week_end, "%Y-%m-%d")).days - 1
+    title = f"{plan['race']}: {days_out} days out"
+
+    rows, text = [], [f"MARATHON PLAN ({title})"]
+    for i, w in enumerate(weeks):
+        this = i == 0
+        bg = "#fff8e6" if this else "#ffffff"
+        label = "THIS WEEK" if this else f"Week {w['n']}"
+        rows.append(f"""
+<tr style="background:{bg};">
+  <td style="padding:10px 12px;border-top:1px solid #e8e8f0;vertical-align:top;white-space:nowrap;">
+    <div style="font-size:11px;font-weight:700;letter-spacing:0.06em;color:{'#b45309' if this else '#888'};">{label}</div>
+    <div style="font-size:13px;color:#0f1b2d;">{span(w)}</div>
+  </td>
+  <td style="padding:10px 12px;border-top:1px solid #e8e8f0;vertical-align:top;">
+    <div style="font-size:{'17' if this else '15'}px;font-weight:700;color:#0f1b2d;">Long run: {w['long']}</div>
+    <div style="font-size:13px;color:#444;line-height:1.5;">{w['z2']} &middot; {w['quality']}</div>
+    <div style="font-size:12px;color:#777;line-height:1.5;margin-top:3px;">{w['notes']}</div>
+  </td>
+</tr>""")
+        text.append(f"{label} ({span(w)}): long run {w['long']} | {w['z2']} | {w['quality']} | {w['notes']}")
+
+    standing = "".join(f"<li>{n}</li>" for n in plan.get("standing_notes", []))
+    text.extend(f"- {n}" for n in plan.get("standing_notes", []))
+    html = f"""
+<div style="margin:16px 32px;border:1px solid #e8e8f0;border-radius:6px;overflow:hidden;">
+  <div style="background:#1e3a5f;padding:10px 14px;font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#ffffff;">Marathon plan &middot; {title}</div>
+  <table style="width:100%;border-collapse:collapse;">{''.join(rows)}</table>
+  <ul style="margin:0;padding:10px 14px 12px 30px;border-top:1px solid #e8e8f0;font-size:12px;color:#666;line-height:1.6;">{standing}</ul>
+</div>"""
+    return html, "\n".join(text)
+
+
 def build_weekly_email(review: dict) -> MIMEMultipart:
     monday = datetime.strptime(review["week_start"], "%Y-%m-%d")
     sunday = datetime.strptime(review["week_end"], "%Y-%m-%d")
+    plan_html, plan_text = marathon_plan_block(review["week_end"])
     range_str = f"{monday.month}/{monday.day} - {sunday.month}/{sunday.day}"
     subject = f"Weekly Review - {range_str}"
 
@@ -336,6 +395,7 @@ def build_weekly_email(review: dict) -> MIMEMultipart:
   <div style="font-size:26px;font-weight:700;color:#ffffff;">{range_str}</div>
 </div>
 {focus_html}
+{plan_html}
 <!-- Body -->
 <div style="padding:8px 32px 32px;">
 {body_html}
@@ -356,7 +416,8 @@ def build_weekly_email(review: dict) -> MIMEMultipart:
     msg["Subject"] = subject
     msg["From"] = GMAIL_USER
     msg["To"] = GMAIL_USER
-    msg.attach(MIMEText(review["content"], "plain"))
+    plain = (plan_text + "\n\n" if plan_text else "") + review["content"]
+    msg.attach(MIMEText(plain, "plain"))
     msg.attach(MIMEText(html, "html"))
     return msg
 

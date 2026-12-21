@@ -55,7 +55,7 @@ def main():
         f"The health dashboard daily sync FAILED at {datetime.now().strftime('%-I:%M %p')}.\n\n"
         f"Reason: {reason}\n\n"
         f"It will retry every 15 minutes automatically. If this is an auth failure "
-        f"(Whoop/Strava token), it needs manual re-authentication and will NOT self-resolve.\n\n"
+        f"(Whoop token), it needs manual re-authentication and will NOT self-resolve.\n\n"
         f"Last error log lines:\n{'-' * 40}\n{log_tail}"
     )
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getRecoveryRange, getSleepRange, getStrainRange, getLifestyleRange, getStravaActivities } from "@/lib/db";
+import { getRecoveryRange, getSleepRange, getStrainRange, getLifestyleRange, getWorkoutsRange, getStravaActivities } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +36,8 @@ export async function GET(req: NextRequest) {
     const sleep = getSleepRange(start, end);
     const strain = getStrainRange(start, end);
     const lifestyle = getLifestyleRange(start, end);
-    const strava = getStravaActivities(start, end);
+    const workouts = getWorkoutsRange(start, end);
+    const strava = getStravaActivities(start, end); // history only, nothing written since 2026-06-28
 
     const sleepMap = new Map(sleep.map(s => [s.date, s]));
     const strainMap = new Map(strain.map(s => [s.date, s]));
@@ -51,12 +52,19 @@ export async function GET(req: NextRequest) {
       if (l.factor === "meditation" && l.value?.toLowerCase() === "yes") events.push("meditation");
     });
 
-    // Running mileage by date
+    // Running mileage by date. Whoop running workouts are the live source (Strava sunset
+    // 2026-09-05); the Strava table only fills dates before Whoop GPS distance existed.
     const runMap = new Map<string, number>();
+    workouts.filter(w => w.sport_name === "running" && (w.distance_m || 0) > 0).forEach(w => {
+      const mi = (w.distance_m || 0) / M_PER_MILE;
+      runMap.set(w.date, (runMap.get(w.date) || 0) + mi);
+    });
+    const stravaMap = new Map<string, number>();
     strava.filter(a => RUN_TYPES.has(a.type)).forEach(a => {
       const mi = (a.distance_m || 0) / M_PER_MILE;
-      runMap.set(a.date, (runMap.get(a.date) || 0) + mi);
+      stravaMap.set(a.date, (stravaMap.get(a.date) || 0) + mi);
     });
+    stravaMap.forEach((mi, date) => { if (!runMap.has(date)) runMap.set(date, mi); });
 
     const series = recovery.map(r => {
       const s = sleepMap.get(r.date);

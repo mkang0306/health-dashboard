@@ -4,8 +4,9 @@ import Today from "./views/Today";
 import Trends from "./views/Trends";
 import Briefings from "./views/Briefings";
 // Running tab HIDDEN 2026-07-01 (Strava API went subscriber-only, so the tab has no
-// live data). Code kept intact — to restore, uncomment the import, the TABS entry, and
-// the render line below.
+// live data); Strava connection SUNSET 2026-09-05, table kept read-only as history.
+// Code kept intact — to restore, uncomment the import, the TABS entry, and the render
+// line below (it would only ever show runs through 2026-06-28).
 // import Running from "./views/Running";
 
 const TABS = [
